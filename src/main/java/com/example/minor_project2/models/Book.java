@@ -31,8 +31,8 @@ public class Book {
     @UpdateTimestamp
     private Date updated_at;
 
-    @JoinColumn
     @ManyToOne
+    @JoinColumn
     private Student student;
 
     @JoinColumn

@@ -31,7 +31,7 @@ public class AdminService {
         User user =new User();
         user.setUsername(createAdminRequest.getUsername());
         user.setPassword(passwordEncoder.encode(createAdminRequest.getPassword()));
-        user.setAuthorities("admin");
+        user.setAuthorities("ADMIN");
         user.setSourceEntityId(admin.getId());
         userRepository.save(user);
         return admin;

@@ -11,7 +11,7 @@ import lombok.*;
 @Builder
 @AllArgsConstructor
 @NoArgsConstructor
-public class CreateStudentRequest {
+public class    CreateStudentRequest {
     @NotBlank
     private String name;
 

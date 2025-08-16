@@ -34,10 +34,10 @@ public class StudentService {
         this.studentCacheRepository.create(student);
 
         User user =new User();
-        user.setUsername(createStudentRequest.getName());
+        user.setUsername(createStudentRequest.getUsername());
         user.setPassword(passwordEncoder.encode(createStudentRequest.getPassword()));
         user.setSourceEntityId(student.getId());
-        user.setAuthorities("student");
+        user.setAuthorities("STUDENT");
         userRepository.save(user);
         return student;
 

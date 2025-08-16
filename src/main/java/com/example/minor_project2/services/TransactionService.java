@@ -23,109 +23,99 @@ public class TransactionService {
     Integer issuanceDaysThreshold;
 
     @Value("${books.fine.per-day}")
-    Integer finePerDay ;
+    Integer finePerDay;
 
     @Autowired
-    BookService bookService;
+    private BookService bookService;
 
     @Autowired
-    StudentService studentService;
+    private StudentService studentService;
 
-    public TransactionService(){
-        this.maxAllowedBooks=3;
-        this.finePerDay=1;
-        this.issuanceDaysThreshold=15;
+    @Autowired
+    private TransactionRepository transactionRepository;
+
+    public TransactionService() {
+        this.maxAllowedBooks = 3;
+        this.finePerDay = 1;
+        this.issuanceDaysThreshold = 15;
     }
 
-    @Autowired
-    TransactionRepository transactionRepository;
-
-    public String issueTxnUtil(Integer studentId, Integer bookId, Integer maxAllowedBooks){
-
-        Book book = this.bookService.findById(bookId);
-        // Note: is_available column and field in java class can be skipped. we can always figure out whether a book is available or not by checking the student_id column
-//        if(book != null && book.getAvailable()){
-//
-//        }
-        if(book == null || book.getStudent() != null){
-            throw new ValidationException("book is not available to issue");
-        }
-        Long originalIssueCount = book.getIssueCount() == null ? 0 : book.getIssueCount();
-
-        Student student = this.studentService.findById(studentId);
-        if(student == null){
-            throw new ValidationException("student id is invalid");
+    // -------------------- ISSUE TXN --------------------
+    public String issueTxnUtil(Integer studentId, Integer bookId, Integer maxAllowedBooks) {
+        Book book = bookService.findById(bookId);
+        if (book == null || book.getStudent() != null) {
+            throw new ValidationException("Book is not available to issue");
         }
 
-        List<Book> bookList = this.bookService.findBooksIssued(studentId);
+        Long originalIssueCount = (book.getIssueCount() == null) ? 0 : book.getIssueCount();
 
-        // Check if the re-issuance is allowed in a certain time window
-        Transaction lastReturnTxn = transactionRepository.findTopByStudentAndBookAndTransactionTypeOrderByIdDesc(student, book, TransactionType.RETURN);
-//        if(ChronoUnit.DAYS.between(lastReturnTxn.getCreatedAt().toInstant(), new Date().toInstant()) < 7){
-//            throw new ValidationException("reissuance cannot be done within a week");
-//        }
-
-        if(bookList != null && bookList.size() >= maxAllowedBooks){
-            throw new ValidationException("student has issued more books than max allowed");
+        Student student = studentService.findById(studentId);
+        if (student == null) {
+            throw new ValidationException("Invalid student id");
         }
 
-        Transaction transaction = new Transaction();     // t1
+        List<Book> bookList = bookService.findBooksIssued(studentId);
+        if (bookList != null && bookList.size() >= maxAllowedBooks) {
+            throw new ValidationException("Student has already issued max allowed books");
+        }
+
+        Transaction transaction = new Transaction();
         transaction.setTransactionType(TransactionType.ISSUE);
         transaction.setTransactionStatus(TransactionStatus.PENDING);
         transaction.setExternalTxnId(UUID.randomUUID().toString());
         transaction.setBook(book);
         transaction.setStudent(student);
 
-        // Add this entry in some audit table
-//        transactionAuditRepository.save(transaction);
-
-        transaction = this.transactionRepository.save(transaction); // getting the transaction object because it has the id coming from underlying db
+        transaction = transactionRepository.save(transaction);
 
         try {
             book.setIsAvailable(false);
             book.setStudent(student);
             book.setIssueCount(originalIssueCount + 1);
-            this.bookService.create(book);
-            transaction.setTransactionStatus(TransactionStatus.SUCCESS);
+            bookService.create(book);
 
-        }catch (Exception e){
+            transaction.setTransactionStatus(TransactionStatus.SUCCESS);
+        } catch (Exception e) {
             book.setStudent(null);
             book.setIsAvailable(true);
             book.setIssueCount(originalIssueCount);
             bookService.create(book);
-            transaction.setTransactionStatus(TransactionStatus.FAILED);
 
-        }finally {
-            this.transactionRepository.save(transaction); // if this fails --- edge case's edge case
+            transaction.setTransactionStatus(TransactionStatus.FAILED);
+        } finally {
+            transactionRepository.save(transaction);
         }
 
         return transaction.getExternalTxnId();
     }
 
-    public String issueTxn(Integer studentId, Integer bookId){
-
+    public String issueTxn(Integer studentId, Integer bookId) {
         return issueTxnUtil(studentId, bookId, maxAllowedBooks);
-        /**
-         * 1. book id should be valid and is available
-         * 2. student id should be valid number of books available to that student should be less than maxAllowed
-         *
-         */
     }
 
+    // -------------------- RETURN TXN --------------------
     public String returnTxn(Integer studentId, Integer bookId) {
         Book book = bookService.findById(bookId);
-        if (book == null || book.getStudent() == null || !book.getStudent().getId().equals(studentId)) {
-            throw new ValidationException("Book is not issued to the relevant student");
+        if (book == null) {
+            throw new ValidationException("Invalid book id");
         }
 
         Student student = studentService.findById(studentId);
+        if (student == null) {
+            throw new ValidationException("Invalid student id");
+        }
+
+        // Reload book with its student reference (avoids LazyInitialization issues)
+        if (book.getStudent() == null || !book.getStudent().getId().equals(studentId)) {
+            throw new ValidationException("Book is not issued to the relevant student");
+        }
 
         Transaction transaction = Transaction.builder()
                 .transactionType(TransactionType.RETURN)
                 .transactionStatus(TransactionStatus.PENDING)
                 .externalTxnId(UUID.randomUUID().toString())
                 .book(book)
-                .fine(calculateFine(book,student))
+                .fine(calculateFine(book, student))
                 .student(student)
                 .build();
 
@@ -139,6 +129,7 @@ public class TransactionService {
             book.setStudent(student);
             book.setIsAvailable(false);
             bookService.create(book);
+
             transaction.setTransactionStatus(TransactionStatus.FAILED);
         } finally {
             transactionRepository.save(transaction);
@@ -147,25 +138,23 @@ public class TransactionService {
         return transaction.getExternalTxnId();
     }
 
-    public Long calculateFine(Book book ,Student student){
-        Transaction transaction =transactionRepository.findTopByStudentAndBookAndTransactionTypeOrderByIdDesc(student,book,TransactionType.ISSUE);
+    // -------------------- FINE CALCULATION --------------------
+    public Long calculateFine(Book book, Student student) {
+        Transaction issueTxn = transactionRepository.findTopByStudentAndBookAndTransactionTypeOrderByIdDesc(
+                student, book, TransactionType.ISSUE
+        );
 
-        Long daysPassed = ChronoUnit.DAYS.between(transaction.getCreatedAt().toInstant(),new Date().toInstant());
-        if(daysPassed-issuanceDaysThreshold<0)return 0L;
-        return (daysPassed-issuanceDaysThreshold)*finePerDay;
-        //        Date issueDate =transaction.getCreatedAt();
-//        long issueDateEpoch =issueDate.getTime();
-//        //epoch is the no.of milliseconds passed after 1st jan 1970 till the issue date;
-//        long dueDateEpoch =issueDateEpoch*24*60*60*100;
-//        long currentDateEpoch =System.currentTimeMillis();
-//        long timeDiffEpoch =currentDateEpoch-dueDateEpoch;
-//        if(timeDiffEpoch<0)return 0L;
-//        Long daysPassedDueDate=TimeUnit.DAYS.convert(timeDiffEpoch,TimeUnit.MILLISECONDS);
-//        return daysPassedDueDate*finePerDay;
+        if (issueTxn == null) return 0L;
 
-    }
-    public List<String> convertToLowerCase(List<String> cities){
-        return cities.stream().map(x -> x.toLowerCase()).collect(Collectors.toList());
+        Long daysPassed = ChronoUnit.DAYS.between(issueTxn.getCreatedAt().toInstant(), new Date().toInstant());
+        if (daysPassed <= issuanceDaysThreshold) {
+            return 0L;
+        }
+        return (daysPassed - issuanceDaysThreshold) * finePerDay;
     }
 
+    // -------------------- UTILITY --------------------
+    public List<String> convertToLowerCase(List<String> cities) {
+        return cities.stream().map(String::toLowerCase).collect(Collectors.toList());
+    }
 }
